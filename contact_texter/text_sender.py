@@ -2,7 +2,11 @@ import asyncio
 import random
 import re
 import sqlite3
+import time
 from pathlib import Path
+
+# Minimum seconds between Telegram invite/add-user RPCs (InviteToChannel / AddChatUser).
+INVITE_MIN_INTERVAL_SECONDS = 15.0
 
 from telethon import TelegramClient
 from telethon import utils as telethon_utils
@@ -26,6 +30,24 @@ from telethon.tl.types import ChatInviteAlready
 
 from .contacts import load_contacts_file
 from .settings import load_contact_text_settings
+
+
+async def _wait_invite_rate_limit(invite_last_monotonic: list[float | None] | None) -> None:
+    if not invite_last_monotonic:
+        return
+    prev = invite_last_monotonic[0]
+    if prev is None:
+        return
+    elapsed = time.monotonic() - prev
+    wait = INVITE_MIN_INTERVAL_SECONDS - elapsed
+    if wait > 0:
+        print(f"[INVITE-WAIT] pacing invites (max 1 / {INVITE_MIN_INTERVAL_SECONDS:.0f}s): sleeping {wait:.1f}s")
+        await asyncio.sleep(wait)
+
+
+def _mark_invite_rpc_finished(invite_last_monotonic: list[float | None] | None) -> None:
+    if invite_last_monotonic is not None:
+        invite_last_monotonic[0] = time.monotonic()
 
 
 async def _sleep_with_random_delay(
@@ -97,6 +119,7 @@ async def _try_add_contact_to_group(
     group_entity,
     contact: str,
     rate_limit_seconds: float,
+    invite_last_monotonic: list[float | None] | None = None,
 ) -> bool:
     try:
         resolved_input = await client.get_input_entity(contact)
@@ -127,7 +150,11 @@ async def _try_add_contact_to_group(
     # Supergroups/channels use InviteToChannelRequest.
     try:
         group_input = await client.get_input_entity(group_entity)
-        await client(InviteToChannelRequest(group_input, [user_input]))
+        await _wait_invite_rate_limit(invite_last_monotonic)
+        try:
+            await client(InviteToChannelRequest(group_input, [user_input]))
+        finally:
+            _mark_invite_rpc_finished(invite_last_monotonic)
         print(f"[ADD] Added {contact} to target group.")
         return True
     except TypeError:
@@ -168,7 +195,11 @@ async def _try_add_contact_to_group(
         return False
 
     try:
-        await client(AddChatUserRequest(chat_id=group_entity.id, user_id=user_input, fwd_limit=0))
+        await _wait_invite_rate_limit(invite_last_monotonic)
+        try:
+            await client(AddChatUserRequest(chat_id=group_entity.id, user_id=user_input, fwd_limit=0))
+        finally:
+            _mark_invite_rpc_finished(invite_last_monotonic)
         print(f"[ADD] Added {contact} to target group.")
         return True
     except UserAlreadyParticipantError:
@@ -242,6 +273,8 @@ async def send_text_to_contacts(
     print(f"Mode: {'SEND' if settings.send_enabled else 'DRY-RUN'} (set TELEGRAM_SEND=1 to actually send)")
     print(f"Add mode: {'ADD' if settings.add_enabled else 'OFF'} (set TELEGRAM_ADD=1 to enable add-to-group)")
     print(f"Rate limit: {effective_rate_limit}s")
+    if settings.add_enabled and group_link and group_link.strip():
+        print(f"Invite pacing: at least {INVITE_MIN_INTERVAL_SECONDS:.0f}s between invite/add-user RPCs")
     print("Random pacing: add=1.4x-2.3x, message=1.8x-3.0x, between contacts=2.0x-3.4x")
     if group_link and group_link.strip():
         print(f"Target group (add-before-message): {group_link.strip()}")
@@ -249,6 +282,7 @@ async def send_text_to_contacts(
         print(f"Max users: {effective_max_users}")
     print("=========================================")
 
+    invite_last_monotonic: list[float | None] = [None]
     try:
         for contact in contacts:
             if effective_max_users is not None and sent_count >= effective_max_users:
@@ -263,6 +297,7 @@ async def send_text_to_contacts(
                             group_entity=target_group_entity,
                             contact=contact,
                             rate_limit_seconds=effective_rate_limit,
+                            invite_last_monotonic=invite_last_monotonic,
                         )
                         await _sleep_with_random_delay(
                             effective_rate_limit,

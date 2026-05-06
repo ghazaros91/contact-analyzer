@@ -80,6 +80,7 @@ class BioLogEntry:
     user_id: int
     username: Optional[str]
     about: Optional[str]
+    common_chats_count: int
 
 
 @dataclass(frozen=True)
@@ -113,11 +114,13 @@ async def analyze_contacts(client: TelegramClient, user: Any) -> None:
     user_id = int(getattr(user, "id", 0))
     username = _normalize_optional_str(getattr(user, "username", None))
     about = _normalize_optional_str(getattr(user, "about", None))
+    common_chats_count = max(int(getattr(user, "common_chats_count", 0) or 0), 0)
 
     bio_entry = BioLogEntry(
         user_id=user_id,
         username=username,
         about=about,
+        common_chats_count=common_chats_count,
     )
     with BIOS_LOG_PATH.open("a", encoding="utf-8") as f:
         f.write(json.dumps(asdict(bio_entry), ensure_ascii=False) + "\n")

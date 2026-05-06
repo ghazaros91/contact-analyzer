@@ -54,7 +54,7 @@ class ModelingImageClassifier:
         with Image.open(photo_path) as image:
             rgb_image = image.convert("RGB")
             outputs = self._classifier(
-                images=rgb_image,
+                image=rgb_image,
                 candidate_labels=self._labels,
                 hypothesis_template="This is a photo of {}.",
             )

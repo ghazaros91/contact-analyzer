@@ -40,6 +40,12 @@ def parse_args() -> argparse.Namespace:
             "Example: openai/clip-vit-base-patch32"
         ),
     )
+    parser.add_argument(
+        "--top-k",
+        type=int,
+        default=500,
+        help="Maximum number of highest-scoring contacts to write to output.",
+    )
     return parser.parse_args()
 
 
@@ -53,6 +59,7 @@ def main() -> None:
         min_score=args.min_score,
         use_image_classification=args.use_image_classification,
         image_model_id=args.hf_image_model_id,
+        top_k=args.top_k,
     )
     print(f"Analyzed contacts from {analysis_dir}")
     print(f"Selected {len(filtered)} modeling-relevant contacts")
