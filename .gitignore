@@ -1,7 +1,12 @@
 ## Local data
 .data/
 data/
-contact_*
+contacts.*
+contacts_analyzed.txt
+contacts_backup.txt
+invitation.txt
+contact_hunting.session
+contact_texter_contacts.session
 
 ## Telegram sessions
 *.session
@@ -13,6 +18,7 @@ contact_*
 
 ## Python cache/artifacts
 __pycache__/
+*/__pycache__/
 *.py[cod]
 *.pyo
 *.pyd
