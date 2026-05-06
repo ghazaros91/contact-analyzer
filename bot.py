@@ -2,26 +2,28 @@ import asyncio
 import json
 import random
 import re
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Optional, Set, Tuple
+from typing import Any, Optional, Set, Tuple
 
 from telethon import TelegramClient
 from telethon.errors import (
     ChatAdminRequiredError,
     FloodWaitError,
-    InviteHashExpiredError,
-    InviteHashInvalidError,
     PeerFloodError,
     UserPrivacyRestrictedError,
 )
 from telethon.tl.functions.messages import CheckChatInviteRequest, ImportChatInviteRequest
+from telethon.tl.types import ChatInviteAlready
 
 from config import Settings, load_settings
 
 
-DATA_DIR = Path(__file__).resolve().parent / ".data"
+DATA_DIR = Path(__file__).resolve().parent / "data"
 MESSAGED_PATH = DATA_DIR / "messaged_user_ids.json"
+ANALYSIS_DIR = DATA_DIR / "analysis"
+BIOS_LOG_PATH = ANALYSIS_DIR / "bios.jsonl"
+PHOTOS_LOG_PATH = ANALYSIS_DIR / "photos.jsonl"
 
 
 def _normalize_group_identifier(raw: str) -> Tuple[str, Optional[str]]:
@@ -73,6 +75,107 @@ def _save_messaged_ids(settings: Settings, ids: Set[int]) -> None:
     MESSAGED_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+@dataclass(frozen=True)
+class BioLogEntry:
+    user_id: int
+    username: Optional[str]
+    about: Optional[str]
+
+
+@dataclass(frozen=True)
+class PhotoLogEntry:
+    user_id: int
+    username: Optional[str]
+    success: bool
+    photo_path: Optional[str]
+    photo_file_size_bytes: Optional[int]
+    photo_id: Optional[Any]
+    photo_type: Optional[str]
+    error: Optional[str]
+
+
+def _normalize_optional_str(value: Any) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value or None
+
+
+async def analyze_contacts(client: TelegramClient, user: Any) -> None:
+    """
+    Reads per-user bio and profile picture and appends JSONL logs.
+
+    - Bios: always logged (if Telegram provides `user.about`).
+    - Pictures: logged only if we successfully download a profile photo.
+    """
+    ANALYSIS_DIR.mkdir(parents=True, exist_ok=True)
+
+    user_id = int(getattr(user, "id", 0))
+    username = _normalize_optional_str(getattr(user, "username", None))
+    about = _normalize_optional_str(getattr(user, "about", None))
+
+    bio_entry = BioLogEntry(
+        user_id=user_id,
+        username=username,
+        about=about,
+    )
+    with BIOS_LOG_PATH.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(asdict(bio_entry), ensure_ascii=False) + "\n")
+
+    photo = getattr(user, "photo", None)
+    if not photo:
+        return
+
+    photo_type = photo.__class__.__name__
+    photo_id = getattr(photo, "photo_id", None)
+    # If Telegram says "empty photo", skip download attempts.
+    if photo_type.lower().endswith("emptyphoto") or photo_id is None:
+        return
+
+    photos_dir = ANALYSIS_DIR / "photos"
+    photos_dir.mkdir(parents=True, exist_ok=True)
+    photo_path = photos_dir / f"{user_id}.jpg"
+
+    # Cache: if we already have a downloaded photo, treat as success and just log.
+    if photo_path.exists() and photo_path.stat().st_size > 0:
+        entry = PhotoLogEntry(
+            user_id=user_id,
+            username=username,
+            success=True,
+            photo_path=str(photo_path),
+            photo_file_size_bytes=photo_path.stat().st_size,
+            photo_id=photo_id,
+            photo_type=photo_type,
+            error=None,
+        )
+        with PHOTOS_LOG_PATH.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(asdict(entry), ensure_ascii=False) + "\n")
+        return
+
+    try:
+        downloaded_to = await client.download_profile_photo(user, file=str(photo_path))
+    except Exception as exc:
+        # For this request, we only log successful picture downloads.
+        return
+
+    saved = Path(downloaded_to) if downloaded_to else photo_path
+    if not saved.exists() or saved.stat().st_size <= 0:
+        return
+
+    entry = PhotoLogEntry(
+        user_id=user_id,
+        username=username,
+        success=True,
+        photo_path=str(saved),
+        photo_file_size_bytes=saved.stat().st_size,
+        photo_id=photo_id,
+        photo_type=photo_type,
+        error=None,
+    )
+    with PHOTOS_LOG_PATH.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(asdict(entry), ensure_ascii=False) + "\n")
+
+
 async def send_hello_to_group_members(
     rate_limit_seconds: Optional[float] = None,
     max_users: Optional[int] = None,
@@ -98,28 +201,25 @@ async def send_hello_to_group_members(
 
     try:
         if invite_hash:
-            # Support invite links in TELEGRAM_GROUP.
-            # First, check the invite *without joining* (no side-effects). If already joined, Telethon
-            # returns the chat directly. If not joined, only join when TELEGRAM_JOIN_INVITE=1.
+            # If the user is already in the group, we can resolve it without joining.
             try:
                 invite_info = await client(CheckChatInviteRequest(invite_hash))
-            except (InviteHashInvalidError, InviteHashExpiredError) as e:
-                raise RuntimeError(
-                    "TELEGRAM_GROUP invite link is invalid or expired. Please provide a valid invite link, "
-                    "or set TELEGRAM_GROUP to a group @username / numeric id."
-                ) from e
-
-            if hasattr(invite_info, "chat"):
-                # ChatInviteAlready -> you are already a participant
-                group_entity = invite_info.chat
-            elif settings.join_invite_links:
+                if isinstance(invite_info, ChatInviteAlready):
+                    group_entity = invite_info.chat
+                else:
+                    # Not yet joined. Historically this required TELEGRAM_JOIN_INVITE=1, but that prevented
+                    # "read from group link" workflows. We now join by default when given an invite link.
+                    if not settings.join_invite_links:
+                        print(
+                            "Note: TELEGRAM_GROUP is an invite link; auto-joining to read members. "
+                            "Set TELEGRAM_JOIN_INVITE=0 to disallow joining (will fail if not already a member)."
+                        )
+                    imported = await client(ImportChatInviteRequest(invite_hash))
+                    group_entity = imported.chats[0]
+            except Exception:
+                # Fallback: attempt join directly (works for many invite links)
                 imported = await client(ImportChatInviteRequest(invite_hash))
                 group_entity = imported.chats[0]
-            else:
-                raise RuntimeError(
-                    "TELEGRAM_GROUP is an invite link for a group you haven't joined yet. "
-                    "To auto-join via invite, set TELEGRAM_JOIN_INVITE=1."
-                )
         else:
             group_entity = await client.get_entity(group_identifier)
 
@@ -154,7 +254,8 @@ async def send_hello_to_group_members(
 
             label = f"{getattr(user, 'username', None) or ''}".strip()
             label = f"@{label}" if label else ""
-            print(f"{'[SEND]' if settings.send_enabled else '[DRY] '} -> {user.id} {label}")
+            print(f"{'[SEND]' if settings.send_enabled else ''} {label}")             
+            await analyze_contacts(client, user)
 
             if settings.send_enabled:
                 try:

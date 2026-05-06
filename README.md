@@ -2,6 +2,8 @@
 
 Simple Telethon userbot that reads members of a Telegram group and sends each of them a "hello" message (or any custom text).
 
+It also supports a separate package flow that sends a custom text to users listed in a `contacts.txt` file.
+
 ### 1. Install dependencies
 
 ```bash
@@ -32,6 +34,58 @@ python main.py
 - On the first run, Telethon will ask for the login code sent to your Telegram account.
 - By default it runs in **dry-run mode** (prints who it would message). Set `TELEGRAM_SEND=1` to actually send.
 - It stores already-messaged user IDs in `contact-texter/.data/messaged_user_ids.json` to avoid duplicates across runs.
+
+### Send to users from `contacts.txt`
+
+Create `contacts.txt` in the project root (or pass another path) with one contact per line:
+
+```txt
+@username_one
+username_two
++1234567890
+123456789
+```
+
+Then run:
+
+```bash
+python send_from_contacts.py --contacts-file contacts.txt --text "Hello from script"
+```
+
+Notes:
+- The message text is provided with `--text`.
+- By default it runs in **dry-run mode**. Set `TELEGRAM_SEND=1` to actually send.
+- Use `TELEGRAM_GROUP_TO_ADD` (or `--group-link`) if you want to add each contact to a group before messaging, and set `TELEGRAM_ADD=1` to enable that add step.
+- `TELEGRAM_SEND` and `TELEGRAM_ADD` are independent safety switches.
+- Optional overrides:
+  - `--rate-limit-seconds 7`
+  - `--max-users 20`
+
+### Analyze scraped contacts for modeling relevance
+
+If you have collected scrape logs via `bot.py` (bios + photos in `.data/analysis`), you can filter for modeling-relevant contacts:
+
+```bash
+python analyze_contacts.py --analysis-dir .data/analysis --output-file contacts_analyzed.txt
+```
+
+Optional:
+- `--min-score 3` controls strictness (higher = fewer, stronger matches).
+- Output format matches `contacts.txt` style (`@username` when available, fallback to numeric user ID).
+
+Enable Hugging Face image classification on scraped photos:
+
+```bash
+python analyze_contacts.py \
+  --analysis-dir .data/analysis \
+  --output-file contacts_analyzed.txt \
+  --use-image-classification \
+  --hf-image-model-id openai/clip-vit-base-patch32
+```
+
+Notes:
+- On macOS, the classifier uses Apple Silicon `mps` automatically when available, otherwise CPU.
+- `Z-Image` checkpoints on Hugging Face are image-generation models, not image-classification models.
 
 ### Invite links (optional)
 

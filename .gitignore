@@ -1,0 +1,32 @@
+## Local data
+.data/
+data/
+contact_*
+
+## Telegram sessions
+*.session
+*.session-journal
+
+## Environment and secrets
+.env
+.env.*
+
+## Python cache/artifacts
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+## Virtual environments
+.venv/
+venv/
+env/
+
+## Editor/system files
+.DS_Store
+.idea/
+.vscode/
